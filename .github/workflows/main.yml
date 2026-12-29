@@ -30,7 +30,7 @@ jobs:
           mkdir -p app/src/main/res/drawable
 
           cp index.html app/src/main/assets/index.html
-          cp a1-logo.png app/src/main/res/drawable/a1_logo.png
+          cp a_high_quality_circular_logo_graphic_on_a_transpar-1.png app/src/main/res/drawable/a1_logo.png
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
