@@ -120,6 +120,7 @@ jobs:
           EOF
 
           cat > app/src/main/java/com/a1biryani/sbs/MainActivity.java <<'EOF'
+          
           package com.a1biryani.sbs;
 
           import android.app.Activity;
@@ -131,104 +132,173 @@ jobs:
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-     
+          import android.webkit.JavascriptInterface;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
           public class MainActivity extends Activity {
 
-          private WebView webView;
-          private ValueCallback<Uri[]> filePathCallback;
-          private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
+              private WebView webView;
+              private ValueCallback<Uri[]> filePathCallback;
+              private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
+              private static final int BACKUP_SAVE_REQUEST_CODE = 1002;
+              private String pendingBackup = null;
 
-          @Override
-          protected void onCreate(Bundle savedInstanceState) {
-          super.onCreate(savedInstanceState);
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
 
-          webView = new WebView(this);
-          setContentView(webView);
+                  webView = new WebView(this);
+                  setContentView(webView);
 
-          WebSettings settings = webView.getSettings();
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
 
-          settings.setJavaScriptEnabled(true);
-          settings.setDomStorageEnabled(true);
-          settings.setDatabaseEnabled(true);
-          settings.setAllowFileAccess(true);
-          settings.setAllowContentAccess(true);
+                  webView.addJavascriptInterface(
+                      new BackupBridge(), "AndroidBackup"
+                  );
 
-          webView.setWebViewClient(new WebViewClient());
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          super.onPageFinished(view, url);
 
-          webView.setWebChromeClient(new WebChromeClient() {
+                          String script =
+                              "(function() {" +
+                              "if(window.a1BackupHookAdded) return;" +
+                              "window.a1BackupHookAdded=true;" +
+                              "document.addEventListener('click',function(e) {" +
+                              "var a=e.target.closest('a[download]');" +
+                              "if(!a || !a.href || !a.href.startsWith('blob:')) return;" +
+                              "e.preventDefault();" +
+                              "e.stopImmediatePropagation();" +
+                              "fetch(a.href).then(function(r){return r.text();})" +
+                              ".then(function(data){" +
+                              "AndroidBackup.saveBackup(data,a.download || 'A1-SBS-Backup.json');" +
+                              "})" +
+                              ".catch(function(err){alert('Backup तैयार नहीं हुआ: '+err);});" +
+                              "},true);" +
+                              "})();";
 
-            @Override
-            public boolean onShowFileChooser(
-                    WebView webView,
-                    ValueCallback<Uri[]> filePathCallback,
-                    FileChooserParams fileChooserParams) {
+                          view.evaluateJavascript(script, null);
+                      }
+                  });
 
-                if (MainActivity.this.filePathCallback != null) {
-                    MainActivity.this.filePathCallback.onReceiveValue(null);
-                }
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(
+                          WebView view,
+                          ValueCallback<Uri[]> callback,
+                          FileChooserParams params) {
 
-                MainActivity.this.filePathCallback = filePathCallback;
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
 
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/json");
+                          filePathCallback = callback;
 
-                try {
-                    startActivityForResult(
-                            intent,
-                            FILE_CHOOSER_REQUEST_CODE
-                    );
-                } catch (Exception e) {
-                    MainActivity.this.filePathCallback = null;
-                    return false;
-                }
+                          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("application/json");
 
-                return true;
-            }
-           });
+                          try {
+                              startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                          } catch (Exception e) {
+                              filePathCallback = null;
+                              return false;
+                          }
 
-           webView.loadUrl("file:///android_asset/index.html");
+                          return true;
+                      }
+                  });
+
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              public class BackupBridge {
+                  @JavascriptInterface
+                  public void saveBackup(String data, String filename) {
+                      runOnUiThread(() -> {
+                          pendingBackup = data;
+
+                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("application/json");
+                          intent.putExtra(Intent.EXTRA_TITLE, filename);
+
+                          try {
+                              startActivityForResult(intent, BACKUP_SAVE_REQUEST_CODE);
+                          } catch (Exception e) {
+                              pendingBackup = null;
+                              Toast.makeText(MainActivity.this,
+                                  "Backup save nahi ho paya", Toast.LENGTH_LONG).show();
+                          }
+                      });
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(
+                  int requestCode, int resultCode, Intent data) {
+
+                  super.onActivityResult(requestCode, resultCode, data);
+
+                  if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
+                      if (filePathCallback == null) return;
+
+                      Uri[] results = null;
+                      if (resultCode == RESULT_OK && data != null) {
+                          Uri uri = data.getData();
+                          if (uri != null) results = new Uri[]{uri};
+                      }
+
+                      filePathCallback.onReceiveValue(results);
+                      filePathCallback = null;
+                  }
+
+                  if (requestCode == BACKUP_SAVE_REQUEST_CODE) {
+                      if (resultCode == RESULT_OK && data != null
+                          && data.getData() != null && pendingBackup != null) {
+                          try {
+                              Uri uri = data.getData();
+                              OutputStream output = getContentResolver().openOutputStream(uri);
+
+                              if (output == null) throw new Exception("File open failed");
+
+                              output.write(pendingBackup.getBytes(StandardCharsets.UTF_8));
+                              output.close();
+
+                              Toast.makeText(this,
+                                  "A1 SBS Backup successfully saved!",
+                                  Toast.LENGTH_LONG).show();
+
+                          } catch (Exception e) {
+                              Toast.makeText(this,
+                                  "Backup save failed: " + e.getMessage(),
+                                  Toast.LENGTH_LONG).show();
+                          }
+                      }
+
+                      pendingBackup = null;
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
           }
+          
 
-          @Override
-          protected void onActivityResult(
-            int requestCode,
-            int resultCode,
-            Intent data) {
-
-          super.onActivityResult(requestCode, resultCode, data);
-
-          if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-
-            if (filePathCallback == null) {
-                return;
-            }
-
-            Uri[] results = null;
-
-            if (resultCode == RESULT_OK && data != null) {
-                Uri uri = data.getData();
-
-                if (uri != null) {
-                    results = new Uri[]{uri};
-                }
-            }
-
-            filePathCallback.onReceiveValue(results);
-            filePathCallback = null;
-           }
-           }
-
-          @Override
-          public void onBackPressed() {
-
-          if (webView.canGoBack()) {
-            webView.goBack();
-          } else {
-            super.onBackPressed();
-          }
-          }
-          }
           EOF
 
       - name: Generate Gradle Wrapper
